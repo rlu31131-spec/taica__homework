@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>台灣歷史地誌與地圖導覽</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@500;700;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    :root {
+      --paper: #f7f2e7;
+      --paper-card: #fcfaf5;
+      --ink: #241d16;
+      --ink-muted: #665849;
+      --terracotta: #8c3b2b;
+      --brass: #9a6b26;
+      --border-warm: #dfd3be;
+    }
+    body {
+      font-family: "Noto Sans TC", system-ui, sans-serif;
+      background-color: var(--paper);
+      background-image: radial-gradient(rgba(154, 107, 38, 0.06) 1px, transparent 0);
+      background-size: 24px 24px;
+      color: var(--ink);
+    }
+    .font-serif-hist {
+      font-family: "Noto Serif TC", Georgia, serif;
+    }
+    .hist-card {
+      background-color: var(--paper-card);
+      border: 1px solid var(--border-warm);
+      box-shadow: 0 6px 20px rgba(58, 41, 22, 0.05);
+    }
+    #map-container {
+      height: 380px;
+      width: 100%;
+      border-radius: 0.65rem;
+      overflow: hidden;
+    }
+    .story-box::-webkit-scrollbar { width: 6px; }
+    .story-box::-webkit-scrollbar-thumb { background: #cbb99c; border-radius: 3px; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Header -->
+  <header class="bg-[#2a2119] text-[#f5efe2] border-b-4 border-[#9a6b26] shadow-md">
+    <div class="max-w-7xl mx-auto px-4 py-4 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <div class="flex items-center gap-2.5">
+          <span class="inline-block w-2 h-6 bg-[#c58b32] rounded-sm"></span>
+          <h1 class="font-serif-hist text-xl md:text-2xl font-bold tracking-wider">台灣歷史地誌與地圖導覽</h1>
+        </div>
+        <p class="text-[#d6c7ae] text-xs md:text-sm mt-1 pl-4">
+          靜態地誌名錄（105 處） × OpenStreetMap 地圖標註 × 有個性導覽 Agent（找不到自動退回 JSON）
+        </p>
+      </div>
+      <div class="flex items-center gap-2">
+        <span id="mode-badge" class="text-xs px-3 py-1 rounded-full bg-[#9a6b26]/25 text-[#f0d29c] border border-[#c58b32]/50">
+          目前：展示模式（可設定 Groq Key）
+        </span>
+        <button id="open-settings" class="bg-[#8c3b2b] hover:bg-[#732f21] text-[#fdf8ee] text-sm px-3.5 py-1.5 rounded-lg transition font-medium border border-[#b55a47]/40">
+          印信／API 設定
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="max-w-7xl w-full mx-auto px-4 py-6 flex-1 grid grid-cols-1 lg:grid-cols-12 gap-6">
+    <!-- Left Sidebar: Filter Only -->
+    <aside class="lg:col-span-4 flex flex-col hist-card rounded-xl overflow-hidden max-h-[790px]">
+      <div class="p-4 border-b border-[#e4d8c3] bg-[#f2ead9]/70 space-y-2">
+        <div>
+          <label for="search-input" class="block text-xs font-bold text-[#6b563e] tracking-wider mb-1">
+            篩選收錄地誌（共 <span id="total-count">0</span> 處）
+          </label>
+          <input id="search-input" type="text" placeholder="輸入景點名稱、縣市或時期（如：安平、日治）..."
+            class="w-full px-3 py-2 text-sm rounded-lg bg-[#fffdf9] border border-[#cbb99c] focus:outline-none focus:ring-2 focus:ring-[#8c3b2b]" />
+        </div>
+        <p class="text-[11px] text-[#786550]">
+          已停用外部自由地名搜尋，僅從已收錄地誌名錄篩選與定位，避免誤抓地點。
+        </p>
+      </div>
+
+      <div id="landmark-list" class="flex-1 overflow-y-auto divide-y divide-[#ece2d0] p-2 space-y-1">
+        <!-- Populated by JS -->
+      </div>
+    </aside>
+
+    <!-- Right Panel: Map & AI Story -->
+    <section class="lg:col-span-8 flex flex-col gap-5">
+      <!-- Map Card -->
+      <div class="hist-card rounded-xl p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div>
+            <h2 id="active-title" class="font-serif-hist text-lg md:text-xl font-bold text-[#241d16]">
+              請點選左側收錄地誌
+            </h2>
+            <p id="active-meta" class="text-xs text-[#665849] mt-0.5">
+              地圖將自動定位座標並同步生成歷史導覽故事
+            </p>
+          </div>
+          <div id="action-buttons" class="flex items-center gap-2 hidden">
+            <a id="btn-osm" href="#" target="_blank" rel="noopener"
+              class="text-xs bg-[#2f5d46] hover:bg-[#254a38] text-[#f7f4ec] px-3 py-1.5 rounded-lg font-medium transition">
+              OpenStreetMap 檢視座標
+            </a>
+          </div>
+        </div>
+        <div id="map-container" class="border border-[#d6c7ae] bg-[#ece4d4]"></div>
+      </div>
+
+      <!-- AI Story Card -->
+      <div class="hist-card rounded-xl p-5 flex-1 flex flex-col">
+        <div class="flex items-center justify-between mb-3 pb-2 border-b border-[#e4d8c3]">
+          <div class="flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-full bg-[#8c3b2b]"></span>
+            <h3 class="font-serif-hist font-bold text-base text-[#241d16]">歷史導覽卷宗</h3>
+          </div>
+          <span id="ai-status" class="text-xs text-[#665849]">待命中</span>
+        </div>
+        <div id="story-content" class="story-box font-serif-hist text-sm md:text-[15px] leading-8 text-[#2c231a] whitespace-pre-line overflow-y-auto max-h-[290px] pr-1">
+點選左側任一收錄歷史景點：
+1. 系統將把 Leaflet 地圖標記移至該處座標。
+2. 同步啟動有個性導覽 Agent；若找不到或模型未產出內容，自動退回 landmarks.json 原文資料。
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Settings Modal -->
+  <div id="settings-modal" class="fixed inset-0 bg-[#1e1711]/60 hidden items-center justify-center z-[9999] p-4">
+    <div class="hist-card rounded-2xl max-w-md w-full p-6 space-y-4">
+      <div class="flex items-center justify-between border-b border-[#e4d8c3] pb-2.5">
+        <h3 class="font-serif-hist text-lg font-bold text-[#241d16]">Groq 金鑰與模型設定</h3>
+        <button id="close-settings" class="text-[#665849] hover:text-[#241d16] text-xl leading-none">&times;</button>
+      </div>
+      <p class="text-xs text-[#665849] leading-relaxed">
+        金鑰僅儲存在您的瀏覽器 <code class="bg-[#efe6d5] px-1 rounded">localStorage</code> 中。地圖固定使用 Leaflet + OpenStreetMap，不呼叫任何 Google API。
+      </p>
+      <div class="space-y-3">
+        <div>
+          <label class="block text-xs font-bold text-[#4a3b2c] mb-1">Groq API Key（選填）</label>
+          <input id="groq-key-input" type="password" placeholder="gsk_..."
+            class="w-full px-3 py-2 text-sm rounded-lg bg-[#fffdf9] border border-[#cbb99c] focus:outline-none focus:ring-2 focus:ring-[#8c3b2b]" />
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-[#4a3b2c] mb-1">Groq 模型代號</label>
+          <input id="groq-model-input" type="text" placeholder="openai/gpt-oss-120b"
+            class="w-full px-3 py-2 text-sm rounded-lg bg-[#fffdf9] border border-[#cbb99c] focus:outline-none focus:ring-2 focus:ring-[#8c3b2b]" />
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 pt-2">
+        <button id="clear-settings" class="text-xs px-3 py-2 rounded-lg border border-[#cbb99c] text-[#5c4b3b] hover:bg-[#efe6d5]">清除金鑰</button>
+        <button id="save-settings" class="text-xs px-4 py-2 rounded-lg bg-[#8c3b2b] hover:bg-[#732f21] text-[#fdf8ee] font-medium">儲存並套用</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b";
+    let landmarks = [];
+    let currentLandmark = null;
+    let lMap = null;
+    let lMarker = null;
+    let typingTimer = null;
+
+    const getGroqKey = () => localStorage.getItem("GROQ_API_KEY") || "";
+    const getGroqModel = () => localStorage.getItem("GROQ_MODEL") || DEFAULT_GROQ_MODEL;
+
+    function updateBadge() {
+      const badge = document.getElementById("mode-badge");
+      if (getGroqKey()) {
+        badge.textContent = "目前：Groq AI + Leaflet 地圖";
+        badge.className = "text-xs px-3 py-1 rounded-full bg-emerald-900/40 text-emerald-200 border border-emerald-400/40";
+      } else {
+        badge.textContent = "目前：展示模式（可設定 Groq Key）";
+        badge.className = "text-xs px-3 py-1 rounded-full bg-[#9a6b26]/25 text-[#f0d29c] border border-[#c58b32]/50";
+      }
+    }
+
+    function initLeafletMap() {
+      if (lMap) {
+        lMap.remove();
+        lMap = null;
+      }
+      lMarker = null;
+      const container = document.getElementById("map-container");
+      container.innerHTML = "";
+      lMap = L.map("map-container").setView([23.6978, 120.9605], 7);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        attribution: "&copy; OpenStreetMap contributors"
+      }).addTo(lMap);
+      setTimeout(() => {
+        if (lMap) lMap.invalidateSize();
+        if (currentLandmark) focusOnMap(currentLandmark);
+      }, 100);
+    }
+
+    function focusOnMap(item) {
+      if (!lMap) return;
+      lMap.setView([item.lat, item.lng], 16, { animate: true });
+      if (lMarker) lMap.removeLayer(lMarker);
+      lMarker = L.marker([item.lat, item.lng]).addTo(lMap)
+        .bindPopup(`<b>${item.name}</b><br>${item.city} · ${item.period}`)
+        .openPopup();
+    }
+
+    function typewriterRender(text) {
+      if (typingTimer) clearInterval(typingTimer);
+      const box = document.getElementById("story-content");
+      box.textContent = "";
+      let idx = 0;
+      typingTimer = setInterval(() => {
+        box.textContent += text.charAt(idx);
+        idx++;
+        box.scrollTop = box.scrollHeight;
+        if (idx >= text.length) clearInterval(typingTimer);
+      }, 15);
+    }
+
+    function buildJsonFallbackStory(item, reasonNote = "") {
+      const fromCatalog = landmarks.find(x => x.id === item.id || x.name === item.name) || item;
+      const noteLine = reasonNote ? `（考據備註：${reasonNote}，改以名錄卷宗底稿呈現）\n` : "";
+      return `【${fromCatalog.name}】｜${fromCatalog.city} · ${fromCatalog.period}（${fromCatalog.year}）\n` +
+        `${noteLine}\n` +
+        `▍地誌卷宗摘錄\n${fromCatalog.short_desc}\n\n` +
+        `▍坐標定位\n北緯 ${Number(fromCatalog.lat).toFixed(4)}、東經 ${Number(fromCatalog.lng).toFixed(4)}。`;
+    }
+
+    // 多階段 Agent 導覽流程：Planner（擬定考據角度）→ Writer（有個性文史導覽）→ Critic/Fallback（空值或異常時退回 JSON 原文）
+    async function runPersonalityTourAgent(item, key, model) {
+      const statusEl = document.getElementById("ai-status");
+
+      // Step 1: Planner Agent
+      statusEl.textContent = `Agent 規劃中（${model}）...`;
+      let focusAngles = "歷史背景、關鍵人物或事件、建築與地方看點";
+      try {
+        const planResp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${key}`
+          },
+          body: JSON.stringify({
+            model,
+            messages: [
+              {
+                role: "system",
+                content: "你是台灣文史導覽 Agent 的 Planner。請用 1 句簡短繁體中文列出此地最值得吐槽或深挖的 3 個歷史看點。"
+              },
+              {
+                role: "user",
+                content: `地點：${item.name}（${item.city}，${item.period}，${item.year}）。名錄簡介：${item.short_desc}`
+              }
+            ],
+            temperature: 0.5,
+            max_tokens: 180
+          })
+        });
+        if (planResp.ok) {
+          const planData = await planResp.json();
+          const planned = planData.choices?.[0]?.message?.content?.trim();
+          if (planned) focusAngles = planned;
+        }
+      } catch (_) {
+        // Planner 失敗不阻斷 Writer
+      }
+
+      // Step 2: Writer Agent（有個性、帶點幽默與歷史考據底氣）
+      statusEl.textContent = `Agent 撰稿中（${model}）...`;
+      const writerResp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${key}`
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            {
+              role: "system",
+              content:
+                "你是一位有個性、嘴角帶點笑意但不瞎掰史實的台灣文史導覽 Agent（像老派跑田野又愛講故事的怪咖學長）。" +
+                "請用繁體中文回答，語氣鮮明、接地氣、有記憶點，同時嚴守歷史考據：不確定年份或史料爭議就明講，絕不捏造。" +
+                "結構請包含：1. 開場白（帶點個性） 2. 歷史來龍去脈 3. 現場看點與冷知識。"
+            },
+            {
+              role: "user",
+              content:
+                `請導覽「${item.name}」（${item.city}，${item.period}，${item.year}，座標 ${item.lat}, ${item.lng}）。\n` +
+                `名錄底稿：${item.short_desc}\n` +
+                `規劃重點：${focusAngles}`
+            }
+          ],
+          temperature: 0.8,
+          max_tokens: 1600
+        })
+      });
+
+      if (!writerResp.ok) {
+        throw new Error(`HTTP ${writerResp.status}`);
+      }
+      const writerData = await writerResp.json();
+      const rawContent = writerData.choices?.[0]?.message?.content;
+      const story = typeof rawContent === "string" ? rawContent.trim() : "";
+
+      if (!story) {
+        statusEl.textContent = "Agent 未產出正文 → 已改用 JSON 原文";
+        return buildJsonFallbackStory(item, "模型回傳空白內容");
+      }
+
+      statusEl.textContent = `Agent 導覽完成（${model}）`;
+      return story;
+    }
+
+    async function fetchGroqStory(item) {
+      const statusEl = document.getElementById("ai-status");
+      const key = getGroqKey();
+      const model = getGroqModel();
+
+      if (!key) {
+        statusEl.textContent = "JSON 名錄模式（尚未填入 Groq Key）";
+        const demoText = buildJsonFallbackStory(item) +
+          `\n\n▍Agent 提示\n目前尚未設定 Groq API Key，先帶你看名錄裡的原始記載；去右上角「印信／API 設定」填好 Key，就會啟動有個性導覽 Agent！`;
+        typewriterRender(demoText);
+        return;
+      }
+
+      statusEl.textContent = `啟動導覽 Agent（${model}）...`;
+      document.getElementById("story-content").textContent = "導覽 Agent 正在翻舊帳、對史料、磨嘴皮中...";
+
+      try {
+        const story = await runPersonalityTourAgent(item, key, model);
+        typewriterRender(story);
+      } catch (err) {
+        statusEl.textContent = "Agent 異常 → 已改用 JSON 原文";
+        typewriterRender(buildJsonFallbackStory(item, `Groq 連線或模型錯誤：${err.message}`));
+      }
+    }
+
+    function selectLandmark(item) {
+      currentLandmark = item;
+      document.getElementById("active-title").textContent = item.name;
+      document.getElementById("active-meta").textContent = `${item.city} · ${item.period}（${item.year}） · 座標：${item.lat}, ${item.lng}`;
+
+      const btnOsm = document.getElementById("btn-osm");
+      btnOsm.href = `https://www.openstreetmap.org/?mlat=${item.lat}&mlon=${item.lng}#map=16/${item.lat}/${item.lng}`;
+      document.getElementById("action-buttons").classList.remove("hidden");
+
+      renderList(document.getElementById("search-input").value);
+      focusOnMap(item);
+      fetchGroqStory(item);
+    }
+
+    function renderList(filterText = "") {
+      const listEl = document.getElementById("landmark-list");
+      const kw = filterText.trim().toLowerCase();
+      const filtered = landmarks.filter(item =>
+        item.name.toLowerCase().includes(kw) ||
+        item.city.toLowerCase().includes(kw) ||
+        item.period.toLowerCase().includes(kw)
+      );
+
+      listEl.innerHTML = "";
+      if (filtered.length === 0) {
+        listEl.innerHTML = `<div class="p-4 text-center text-sm text-[#786550]">名錄中找不到符合「${filterText}」的景點，請清空篩選條件瀏覽全部 ${landmarks.length} 處收錄景點。</div>`;
+        return;
+      }
+
+      filtered.forEach(item => {
+        const active = currentLandmark && currentLandmark.id === item.id;
+        const btn = document.createElement("button");
+        btn.className = `w-full text-left p-3 rounded-lg transition ${active ? "bg-[#f3e6cf] border border-[#b98b44]" : "hover:bg-[#f6efe2] border border-transparent"}`;
+        btn.innerHTML = `
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-serif-hist font-bold text-sm text-[#241d16]">${item.name}</span>
+            <span class="text-[11px] px-2 py-0.5 rounded-full bg-[#e9dcc4] text-[#5a4630] shrink-0">${item.period}</span>
+          </div>
+          <p class="text-xs text-[#665849] mt-1">${item.city} · ${item.year}</p>
+        `;
+        btn.onclick = () => selectLandmark(item);
+        listEl.appendChild(btn);
+      });
+    }
+
+    // Modal handlers
+    const modal = document.getElementById("settings-modal");
+    document.getElementById("open-settings").onclick = () => {
+      document.getElementById("groq-key-input").value = getGroqKey();
+      document.getElementById("groq-model-input").value = getGroqModel();
+      modal.classList.remove("hidden");
+      modal.classList.add("flex");
+    };
+    document.getElementById("close-settings").onclick = () => {
+      modal.classList.add("hidden");
+      modal.classList.remove("flex");
+    };
+    document.getElementById("save-settings").onclick = () => {
+      localStorage.setItem("GROQ_API_KEY", document.getElementById("groq-key-input").value.trim());
+      const modelVal = document.getElementById("groq-model-input").value.trim() || DEFAULT_GROQ_MODEL;
+      localStorage.setItem("GROQ_MODEL", modelVal);
+      modal.classList.add("hidden");
+      modal.classList.remove("flex");
+      updateBadge();
+      if (currentLandmark) fetchGroqStory(currentLandmark);
+    };
+    document.getElementById("clear-settings").onclick = () => {
+      localStorage.removeItem("GROQ_API_KEY");
+      localStorage.removeItem("GROQ_MODEL");
+      document.getElementById("groq-key-input").value = "";
+      document.getElementById("groq-model-input").value = DEFAULT_GROQ_MODEL;
+      updateBadge();
+    };
+
+    document.getElementById("search-input").addEventListener("input", (e) => renderList(e.target.value));
+
+    // Boot
+    (async function boot() {
+      updateBadge();
+      initLeafletMap();
+      try {
+        const res = await fetch("./landmarks.json");
+        landmarks = await res.json();
+      } catch (e) {
+        console.error("無法載入 landmarks.json", e);
+      }
+      document.getElementById("total-count").textContent = String(landmarks.length);
+      renderList();
+    })();
+  </script>
+</body>
+</html>
