@@ -164,14 +164,19 @@
 
   <script>
     const DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b";
+    // 請將下方預設網址替換為你 GitHub 上 AGENT.md 的 Raw 網址（也可直接在「API 設定」中覆寫）
+    const DEFAULT_AGENT_MD_URL = "https://raw.githubusercontent.com/YOUR_USERNAME/YOUR_REPO/main/AGENT.md";
+
     let landmarks = [];
     let currentLandmark = null;
     let lMap = null;
     let lMarker = null;
     let typingTimer = null;
+    let cachedAgentMd = { url: "", content: "" };
 
     const getGroqKey = () => localStorage.getItem("GROQ_API_KEY") || "";
     const getGroqModel = () => localStorage.getItem("GROQ_MODEL") || DEFAULT_GROQ_MODEL;
+    const getAgentMdUrl = () => localStorage.getItem("AGENT_MD_URL") || DEFAULT_AGENT_MD_URL;
 
     function updateBadge() {
       const badge = document.getElementById("mode-badge");
@@ -226,55 +231,45 @@
 
     function buildJsonFallbackStory(item, reasonNote = "") {
       const fromCatalog = landmarks.find(x => x.id === item.id || x.name === item.name) || item;
-      const noteLine = reasonNote ? `（考據備註：${reasonNote}，改以名錄卷宗底稿呈現）\n` : "";
+      const noteLine = reasonNote ? `（備註：${reasonNote}，改以名錄 JSON 原文呈現）\n` : "";
       return `【${fromCatalog.name}】｜${fromCatalog.city} · ${fromCatalog.period}（${fromCatalog.year}）\n` +
         `${noteLine}\n` +
         `▍地誌卷宗摘錄\n${fromCatalog.short_desc}\n\n` +
         `▍坐標定位\n北緯 ${Number(fromCatalog.lat).toFixed(4)}、東經 ${Number(fromCatalog.lng).toFixed(4)}。`;
     }
 
-    // 多階段 Agent 導覽流程：Planner（擬定考據角度）→ Writer（有個性文史導覽）→ Critic/Fallback（空值或異常時退回 JSON 原文）
-    async function runPersonalityTourAgent(item, key, model) {
-      const statusEl = document.getElementById("ai-status");
+    async function loadAgentMarkdown(url) {
+      if (!url) return "";
+      if (cachedAgentMd.url === url && cachedAgentMd.content) {
+        return cachedAgentMd.content;
+      }
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) {
+        throw new Error(`AGENT.md HTTP ${res.status}`);
+      }
+      const mdText = (await res.text()).trim();
+      if (!mdText) {
+        throw new Error("AGENT.md 內容為空");
+      }
+      cachedAgentMd = { url, content: mdText };
+      return mdText;
+    }
 
-      // Step 1: Planner Agent
-      statusEl.textContent = `Agent 規劃中（${model}）...`;
-      let focusAngles = "歷史背景、關鍵人物或事件、建築與地方看點";
+    async function runTourAgent(item, key, model) {
+      const statusEl = document.getElementById("ai-status");
+      const agentUrl = getAgentMdUrl();
+
+      statusEl.textContent = "載入 AGENT.md 規範中...";
+      let systemPrompt = "";
       try {
-        const planResp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${key}`
-          },
-          body: JSON.stringify({
-            model,
-            messages: [
-              {
-                role: "system",
-                content: "你是台灣文史導覽 Agent 的 Planner。請用 1 句簡短繁體中文列出此地最值得吐槽或深挖的 3 個歷史看點。"
-              },
-              {
-                role: "user",
-                content: `地點：${item.name}（${item.city}，${item.period}，${item.year}）。名錄簡介：${item.short_desc}`
-              }
-            ],
-            temperature: 0.5,
-            max_tokens: 180
-          })
-        });
-        if (planResp.ok) {
-          const planData = await planResp.json();
-          const planned = planData.choices?.[0]?.message?.content?.trim();
-          if (planned) focusAngles = planned;
-        }
-      } catch (_) {
-        // Planner 失敗不阻斷 Writer
+        systemPrompt = await loadAgentMarkdown(agentUrl);
+      } catch (err) {
+        console.warn("無法載入 GitHub AGENT.md：", err);
+        return buildJsonFallbackStory(item, `無法讀取 AGENT.md（${err.message}）`);
       }
 
-      // Step 2: Writer Agent（有個性、帶點幽默與歷史考據底氣）
       statusEl.textContent = `Agent 撰稿中（${model}）...`;
-      const writerResp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -283,36 +278,34 @@
         body: JSON.stringify({
           model,
           messages: [
-            {
-              role: "system",
-              content:
-                "你是一位有個性、嘴角帶點笑意但不瞎掰史實的台灣文史導覽 (時空穿越者)。" +
-                "請用繁體中文回答，語氣鮮明、接地氣、有記憶點，同時嚴守歷史考據：不確定年份或史料爭議就明講，絕不捏造。" +
-                "結構請包含：1. 開場白（帶點個性） 2. 歷史來龍去脈 3. 現場看點與冷知識。"
-            },
+            { role: "system", content: systemPrompt },
             {
               role: "user",
               content:
-                `請導覽「${item.name}」（${item.city}，${item.period}，${item.year}，座標 ${item.lat}, ${item.lng}）。\n` +
-                `名錄底稿：${item.short_desc}\n` +
-                `規劃重點：${focusAngles}`
+                `景點名稱：${item.name}\n` +
+                `縣市：${item.city}\n` +
+                `時期：${item.period}\n` +
+                `年份：${item.year}\n` +
+                `座標：${item.lat}, ${item.lng}\n` +
+                `名錄資料：${item.short_desc}`
             }
           ],
-          temperature: 0.8,
+          temperature: 0.7,
           max_tokens: 1600
         })
       });
 
-      if (!writerResp.ok) {
-        throw new Error(`HTTP ${writerResp.status}`);
+      if (!resp.ok) {
+        throw new Error(`Groq HTTP ${resp.status}`);
       }
-      const writerData = await writerResp.json();
-      const rawContent = writerData.choices?.[0]?.message?.content;
+
+      const data = await resp.json();
+      const rawContent = data.choices?.[0]?.message?.content;
       const story = typeof rawContent === "string" ? rawContent.trim() : "";
 
       if (!story) {
-        statusEl.textContent = "Agent 未產出正文 → 已改用 JSON 原文";
-        return buildJsonFallbackStory(item, "模型回傳空白內容");
+        statusEl.textContent = "未取得 Agent 回應 → 已改用 JSON 原文";
+        return buildJsonFallbackStory(item, "模型未回傳內容");
       }
 
       statusEl.textContent = `Agent 導覽完成（${model}）`;
@@ -327,20 +320,20 @@
       if (!key) {
         statusEl.textContent = "JSON 名錄模式（尚未填入 Groq Key）";
         const demoText = buildJsonFallbackStory(item) +
-          `\n\n▍Agent 提示\n目前尚未設定 Groq API Key，先帶你看名錄裡的原始記載；去右上角「印信／API 設定」填好 Key，就會啟動有個性導覽 Agent！`;
+          `\n\n▍提示\n目前尚未設定 Groq API Key，先顯示 landmarks.json 原文；點擊右上角「API 設定」填入 Key 即可啟動 Agent。`;
         typewriterRender(demoText);
         return;
       }
 
       statusEl.textContent = `啟動導覽 Agent（${model}）...`;
-      document.getElementById("story-content").textContent = "導覽 Agent 正在翻舊帳、對史料、磨嘴皮中...";
+      document.getElementById("story-content").textContent = "正在讀取 AGENT.md 並生成導覽...";
 
       try {
-        const story = await runPersonalityTourAgent(item, key, model);
+        const story = await runTourAgent(item, key, model);
         typewriterRender(story);
       } catch (err) {
         statusEl.textContent = "Agent 異常 → 已改用 JSON 原文";
-        typewriterRender(buildJsonFallbackStory(item, `Groq 連線或模型錯誤：${err.message}`));
+        typewriterRender(buildJsonFallbackStory(item, err.message));
       }
     }
 
@@ -391,9 +384,19 @@
 
     // Modal handlers
     const modal = document.getElementById("settings-modal");
+    const modalBodyInputs = modal.querySelector(".space-y-3");
+    const agentUrlWrapper = document.createElement("div");
+    agentUrlWrapper.innerHTML = `
+      <label class="block text-xs font-bold text-[#4a3b2c] mb-1">GitHub AGENT.md Raw 網址</label>
+      <input id="agent-url-input" type="text" placeholder="https://raw.githubusercontent.com/..."
+        class="w-full px-3 py-2 text-sm rounded-lg bg-[#fffdf9] border border-[#cbb99c] focus:outline-none focus:ring-2 focus:ring-[#8c3b2b]" />
+    `;
+    modalBodyInputs.appendChild(agentUrlWrapper);
+
     document.getElementById("open-settings").onclick = () => {
       document.getElementById("groq-key-input").value = getGroqKey();
       document.getElementById("groq-model-input").value = getGroqModel();
+      document.getElementById("agent-url-input").value = getAgentMdUrl();
       modal.classList.remove("hidden");
       modal.classList.add("flex");
     };
@@ -405,6 +408,9 @@
       localStorage.setItem("GROQ_API_KEY", document.getElementById("groq-key-input").value.trim());
       const modelVal = document.getElementById("groq-model-input").value.trim() || DEFAULT_GROQ_MODEL;
       localStorage.setItem("GROQ_MODEL", modelVal);
+      const urlVal = document.getElementById("agent-url-input").value.trim() || DEFAULT_AGENT_MD_URL;
+      localStorage.setItem("AGENT_MD_URL", urlVal);
+      cachedAgentMd = { url: "", content: "" };
       modal.classList.add("hidden");
       modal.classList.remove("flex");
       updateBadge();
@@ -413,8 +419,11 @@
     document.getElementById("clear-settings").onclick = () => {
       localStorage.removeItem("GROQ_API_KEY");
       localStorage.removeItem("GROQ_MODEL");
+      localStorage.removeItem("AGENT_MD_URL");
       document.getElementById("groq-key-input").value = "";
       document.getElementById("groq-model-input").value = DEFAULT_GROQ_MODEL;
+      document.getElementById("agent-url-input").value = DEFAULT_AGENT_MD_URL;
+      cachedAgentMd = { url: "", content: "" };
       updateBadge();
     };
 
