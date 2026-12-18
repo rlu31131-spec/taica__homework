@@ -54,9 +54,23 @@ body{font-family:"Noto Sans TC",system-ui,sans-serif;background:var(--bg);color:
             <h2 id="active-title" class="serif h5 fw-bold mb-1">請從名錄選擇地誌</h2>
             <div id="active-meta" class="small text-secondary">地圖會定位座標，並生成歷史導覽</div>
           </div>
-          <a id="btn-osm" href="#" target="_blank" rel="noopener" class="btn btn-sm btn-outline-success d-none">在 OpenStreetMap 開啟</a>
+          <div id="action-buttons" class="d-none d-flex flex-wrap gap-2">
+            <a id="btn-sv" href="#" target="_blank" rel="noopener" class="btn btn-sm btn-primary">Google 街景</a>
+            <a id="btn-route" href="#" target="_blank" rel="noopener" class="btn btn-sm btn-danger">規劃路線</a>
+            <a id="btn-osm" href="#" target="_blank" rel="noopener" class="btn btn-sm btn-outline-success">OSM</a>
+          </div>
         </div>
         <div id="map-container"></div>
+        <div id="route-mode" class="btn-group btn-group-sm mt-2" role="group">
+          <input type="radio" class="btn-check" name="tm" id="tm-driving" value="driving" checked><label class="btn btn-outline-secondary" for="tm-driving">開車</label>
+          <input type="radio" class="btn-check" name="tm" id="tm-transit" value="transit"><label class="btn btn-outline-secondary" for="tm-transit">大眾運輸</label>
+          <input type="radio" class="btn-check" name="tm" id="tm-walking" value="walking"><label class="btn btn-outline-secondary" for="tm-walking">步行</label>
+          <input type="radio" class="btn-check" name="tm" id="tm-bicycling" value="bicycling"><label class="btn btn-outline-secondary" for="tm-bicycling">單車</label>
+        </div>
+      </div>
+      <div id="sv-panel" class="panel p-3 mb-3 d-none">
+        <h3 class="serif h6 fw-bold mb-2"><span class="seal">景</span>街景實況</h3>
+        <iframe id="sv-frame" class="w-100 border-0 rounded" style="height:clamp(240px,40vh,380px)" loading="lazy" allowfullscreen referrerpolicy="no-referrer-when-downgrade"></iframe>
       </div>
       <div class="panel p-3">
         <div class="d-flex justify-content-between align-items-center border-bottom pb-2 mb-2">
@@ -106,7 +120,10 @@ body{font-family:"Noto Sans TC",system-ui,sans-serif;background:var(--bg);color:
         <label class="form-label small fw-bold">Groq 模型代號</label>
         <input id="groq-model-input" type="text" class="form-control mb-3" placeholder="openai/gpt-oss-120b" />
         <label class="form-label small fw-bold">GitHub AGENT.md Raw 網址</label>
-        <input id="agent-url-input" type="text" class="form-control" placeholder="https://raw.githubusercontent.com/..." />
+        <input id="agent-url-input" type="text" class="form-control mb-3" placeholder="https://raw.githubusercontent.com/..." />
+        <label class="form-label small fw-bold">Google Maps API Key（選填，填入後頁面內嵌街景）</label>
+        <input id="gmaps-key-input" type="password" class="form-control" placeholder="AIza..." />
+        <div class="form-text">需在 Google Cloud 啟用 Maps Embed API。沒填也能用，街景與路線會開新分頁。</div>
       </div>
       <div class="modal-footer">
         <button id="clear-settings" class="btn btn-outline-secondary btn-sm">清除金鑰</button>
@@ -139,6 +156,7 @@ const filters = { region: "全部", period: "全部", text: "" };
 const $ = id => document.getElementById(id);
 const getGroqKey = () => localStorage.getItem("GROQ_API_KEY") || "";
 const getGroqModel = () => localStorage.getItem("GROQ_MODEL") || DEFAULT_GROQ_MODEL;
+const getGKey = () => localStorage.getItem("GMAPS_KEY") || "";
 const getAgentMdUrl = () => localStorage.getItem("AGENT_MD_URL") || DEFAULT_AGENT_MD_URL;
 
 function regionOf(item) {
@@ -244,13 +262,31 @@ async function fetchGroqStory(item) {
   catch (err) { st.textContent = "Agent 異常 → 已改用 JSON 原文"; typewriterRender(buildJsonFallbackStory(item, err.message)); }
 }
 
+function updateGoogleLinks(item) {
+  const ll = `${item.lat},${item.lng}`;
+  $("btn-sv").href = `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${ll}`;
+  const mode = document.querySelector('input[name="tm"]:checked').value;
+  // 不指定起點：Google 地圖會以你目前位置為起點
+  $("btn-route").href = `https://www.google.com/maps/dir/?api=1&destination=${ll}&travelmode=${mode}`;
+  const key = getGKey(), panel = $("sv-panel");
+  if (key) {
+    $("sv-frame").src = `https://www.google.com/maps/embed/v1/streetview?key=${encodeURIComponent(key)}&location=${ll}&fov=90`;
+    panel.classList.remove("d-none");
+  } else {
+    $("sv-frame").removeAttribute("src");
+    panel.classList.add("d-none");
+  }
+}
+document.querySelectorAll('input[name="tm"]').forEach(r => r.addEventListener("change", () => currentLandmark && updateGoogleLinks(currentLandmark)));
+
 function selectLandmark(item) {
   currentLandmark = item;
   $("active-title").textContent = item.name;
   $("active-meta").textContent = `${regionOf(item)} · ${item.city} · ${item.period}（${item.year}） · ${item.lat}, ${item.lng}`;
   const osm = $("btn-osm");
   osm.href = `https://www.openstreetmap.org/?mlat=${item.lat}&mlon=${item.lng}#map=16/${item.lat}/${item.lng}`;
-  osm.classList.remove("d-none");
+  $("action-buttons").classList.remove("d-none");
+  updateGoogleLinks(item);
   renderList();
   focusOnMap(item);
   fetchGroqStory(item);
@@ -314,20 +350,23 @@ $("settings-modal").addEventListener("show.bs.modal", () => {
   $("groq-key-input").value = getGroqKey();
   $("groq-model-input").value = getGroqModel();
   $("agent-url-input").value = getAgentMdUrl();
+  $("gmaps-key-input").value = getGKey();
 });
 $("save-settings").onclick = () => {
   localStorage.setItem("GROQ_API_KEY", $("groq-key-input").value.trim());
   localStorage.setItem("GROQ_MODEL", $("groq-model-input").value.trim() || DEFAULT_GROQ_MODEL);
   localStorage.setItem("AGENT_MD_URL", $("agent-url-input").value.trim() || DEFAULT_AGENT_MD_URL);
+  localStorage.setItem("GMAPS_KEY", $("gmaps-key-input").value.trim());
   cachedAgentMd = { url: "", content: "" };
   updateBadge();
-  if (currentLandmark) fetchGroqStory(currentLandmark);
+  if (currentLandmark) { updateGoogleLinks(currentLandmark); fetchGroqStory(currentLandmark); }
 };
 $("clear-settings").onclick = () => {
-  ["GROQ_API_KEY", "GROQ_MODEL", "AGENT_MD_URL"].forEach(k => localStorage.removeItem(k));
+  ["GROQ_API_KEY", "GROQ_MODEL", "AGENT_MD_URL", "GMAPS_KEY"].forEach(k => localStorage.removeItem(k));
   $("groq-key-input").value = "";
   $("groq-model-input").value = DEFAULT_GROQ_MODEL;
   $("agent-url-input").value = DEFAULT_AGENT_MD_URL;
+  $("gmaps-key-input").value = "";
   cachedAgentMd = { url: "", content: "" };
   updateBadge();
 };
