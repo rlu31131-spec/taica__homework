@@ -26,6 +26,7 @@ body{font-family:"Noto Sans TC",system-ui,sans-serif;background:var(--bg);color:
 .tag{font-size:.7rem;padding:.1rem .5rem;border-radius:1rem;color:#fff;background:var(--c,#999);white-space:nowrap}
 #map-container{height:clamp(260px,42vh,400px);border-radius:.4rem;border:1px solid var(--line)}
 #story-content{white-space:pre-line;line-height:2;font-size:.95rem;max-height:300px;overflow-y:auto}
+.dot{display:inline-block;width:.7rem;height:.7rem;border-radius:50%;margin-right:.25rem;vertical-align:-1px}
 .seal{display:inline-block;background:var(--seal);color:#fff;font-size:.7rem;padding:.05rem .4rem;border-radius:.2rem;margin-right:.4rem}
 @media(max-width:991px){#landmark-list{max-height:45vh}}
 </style>
@@ -61,6 +62,7 @@ body{font-family:"Noto Sans TC",system-ui,sans-serif;background:var(--bg);color:
           </div>
         </div>
         <div id="map-container"></div>
+        <div id="legend" class="d-flex flex-wrap gap-2 mt-2 small text-secondary"></div>
         <div id="route-mode" class="btn-group btn-group-sm mt-2" role="group">
           <input type="radio" class="btn-check" name="tm" id="tm-driving" value="driving" checked><label class="btn btn-outline-secondary" for="tm-driving">開車</label>
           <input type="radio" class="btn-check" name="tm" id="tm-transit" value="transit"><label class="btn btn-outline-secondary" for="tm-transit">大眾運輸</label>
@@ -77,9 +79,18 @@ body{font-family:"Noto Sans TC",system-ui,sans-serif;background:var(--bg);color:
           <h3 class="serif h6 fw-bold mb-0"><span class="seal">誌</span>歷史導覽卷宗</h3>
           <span id="ai-status" class="small text-secondary">待命中</span>
         </div>
+        <div class="d-flex gap-2 mb-2">
+          <button id="btn-prev" class="btn btn-sm btn-outline-secondary">◀ 上一個</button>
+          <button id="btn-next" class="btn btn-sm btn-outline-secondary">下一個 ▶</button>
+          <button id="btn-fav" class="btn btn-sm btn-outline-warning ms-auto">☆ 收藏</button>
+        </div>
         <div id="story-content" class="serif">點選名錄中的任一地誌：
 1. 地圖移至該處座標。
 2. 導覽 Agent 撰寫故事；若失敗則顯示 landmarks.json 原文。</div>
+      </div>
+      <div id="nearby-panel" class="panel p-3 mt-3 d-none">
+        <h3 class="serif h6 fw-bold mb-2"><span class="seal">鄰</span>附近的地誌</h3>
+        <div id="nearby-list" class="d-flex flex-column gap-1"></div>
       </div>
     </section>
 
@@ -96,10 +107,11 @@ body{font-family:"Noto Sans TC",system-ui,sans-serif;background:var(--bg);color:
             <div id="region-chips" class="chips mb-3"></div>
             <div class="flabel">朝代／時期</div>
             <div id="period-chips" class="chips flex-wrap" style="overflow:visible"></div>
+            <div class="form-check mt-3"><input class="form-check-input" type="checkbox" id="only-fav"><label class="form-check-label small" for="only-fav">只看收藏（<span id="fav-count">0</span>）</label></div>
           </div>
           <div class="d-flex justify-content-between align-items-center mt-2 small text-secondary">
             <span>顯示 <b id="shown-count">0</b> / <span id="total-count">0</span> 處</span>
-            <button id="reset-filters" class="btn btn-link btn-sm p-0">清除篩選</button>
+            <span><button id="btn-random" class="btn btn-warning btn-sm py-0 me-2">🎲 隨機探索</button><button id="reset-filters" class="btn btn-link btn-sm p-0">清除篩選</button></span>
           </div>
         </div>
         <div id="landmark-list"></div>
@@ -150,9 +162,11 @@ const REGIONS = [
 const PERIOD_ORDER = ["史前","原住民","荷西","荷蘭","西班牙","明鄭","清","日治","戰後","民國","現代"];
 const PALETTE = ["#7a5c3e","#2e7d6b","#3a6ea5","#b5651d","#8a3fa0","#c4412b","#5b7f2b","#a8325e"];
 
-let landmarks = [], currentLandmark = null, lMap = null, lMarker = null, typingTimer = null;
+let landmarks = [], currentLandmark = null, lMap = null, lMarker = null, typingTimer = null, markerLayer = null, lastFiltered = false;
 let cachedAgentMd = { url: "", content: "" };
-const filters = { region: "全部", period: "全部", text: "" };
+const filters = { region: "全部", period: "全部", text: "", fav: false };
+let favs = new Set();
+try { favs = new Set(JSON.parse(localStorage.getItem("FAVS") || "[]")); } catch (e) {}
 const $ = id => document.getElementById(id);
 const getGroqKey = () => localStorage.getItem("GROQ_API_KEY") || "";
 const getGroqModel = () => localStorage.getItem("GROQ_MODEL") || DEFAULT_GROQ_MODEL;
@@ -181,6 +195,7 @@ function initLeafletMap() {
   lMap = L.map("map-container").setView([23.6978, 120.9605], 7);
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "&copy; OpenStreetMap contributors" }).addTo(lMap);
   setTimeout(() => lMap.invalidateSize(), 150);
+  markerLayer = L.layerGroup().addTo(lMap);
 }
 function focusOnMap(item) {
   if (!lMap) return;
@@ -289,12 +304,15 @@ function selectLandmark(item) {
   updateGoogleLinks(item);
   renderList();
   focusOnMap(item);
+  updateNearby(item);
+  updateFavBtn();
   fetchGroqStory(item);
   // 手機版：捲動到地圖
   if (window.innerWidth < 992) $("map-section").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 function matches(item, skip) {
+  if (filters.fav && !favs.has(item.name)) return false;
   const kw = filters.text.trim().toLowerCase();
   if (skip !== "region" && filters.region !== "全部" && regionOf(item) !== filters.region) return false;
   if (skip !== "period" && filters.period !== "全部" && item.period !== filters.period) return false;
@@ -336,14 +354,14 @@ function renderList() {
     b.className = "item" + (currentLandmark && currentLandmark.id === item.id ? " active" : "");
     b.style.setProperty("--c", colorOf(item.period));
     b.innerHTML = `<div class="d-flex justify-content-between align-items-center gap-2">
-        <span class="serif fw-bold">${item.name}</span><span class="tag">${item.period}</span></div>
+        <span class="serif fw-bold">${favs.has(item.name) ? "★ " : ""}${item.name}</span><span class="tag">${item.period}</span></div>
       <div class="small text-secondary mt-1">${regionOf(item)} · ${item.city} · ${item.year}</div>`;
     b.onclick = () => selectLandmark(item);
     list.appendChild(b);
   });
 }
 
-function render() { renderChips(); renderList(); }
+function render() { renderChips(); renderList(); drawMarkers(); }
 
 // 設定視窗
 $("settings-modal").addEventListener("show.bs.modal", () => {
@@ -371,7 +389,63 @@ $("clear-settings").onclick = () => {
   updateBadge();
 };
 $("search-input").addEventListener("input", e => { filters.text = e.target.value; render(); });
-$("reset-filters").onclick = () => { filters.region = filters.period = "全部"; filters.text = ""; $("search-input").value = ""; render(); };
+$("reset-filters").onclick = () => { filters.region = filters.period = "全部"; filters.text = ""; filters.fav = false; $("only-fav").checked = false; $("search-input").value = ""; render(); };
+
+function drawMarkers() {
+  if (!markerLayer) return;
+  markerLayer.clearLayers();
+  const rows = landmarks.filter(l => matches(l));
+  rows.forEach(item => L.circleMarker([item.lat, item.lng], { radius: 7, color: "#fff", weight: 1.5, fillColor: colorOf(item.period), fillOpacity: .9 })
+    .bindTooltip(item.name).on("click", () => selectLandmark(item)).addTo(markerLayer));
+  const active = filters.region !== "全部" || filters.period !== "全部" || filters.text.trim() || filters.fav;
+  if (active && rows.length) lMap.fitBounds(rows.map(r => [r.lat, r.lng]), { padding: [30, 30], maxZoom: 13 });
+  else if (!active && lastFiltered) lMap.setView([23.6978, 120.9605], 7);
+  lastFiltered = !!active;
+}
+function renderLegend() {
+  $("legend").innerHTML = Object.entries(periodColors).map(([p, c]) => `<span><i class="dot" style="background:${c}"></i>${p}</span>`).join("");
+}
+function stepLandmark(d) {
+  const rows = landmarks.filter(l => matches(l));
+  if (!rows.length) return;
+  const i = currentLandmark ? rows.findIndex(r => r.name === currentLandmark.name) : -1;
+  selectLandmark(rows[i < 0 ? 0 : (i + d + rows.length) % rows.length]);
+}
+function updateFavBtn() {
+  const on = currentLandmark && favs.has(currentLandmark.name);
+  $("btn-fav").textContent = on ? "★ 已收藏" : "☆ 收藏";
+  $("btn-fav").className = "btn btn-sm ms-auto " + (on ? "btn-warning" : "btn-outline-warning");
+  $("fav-count").textContent = favs.size;
+}
+function km(a, b) {
+  const t = x => x * Math.PI / 180, h = Math.sin(t(b.lat - a.lat) / 2) ** 2 + Math.cos(t(a.lat)) * Math.cos(t(b.lat)) * Math.sin(t(b.lng - a.lng) / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(h));
+}
+function updateNearby(item) {
+  const near = landmarks.filter(l => l.name !== item.name).map(l => ({ l, d: km(item, l) })).sort((a, b) => a.d - b.d).slice(0, 5);
+  const box = $("nearby-list");
+  box.innerHTML = "";
+  near.forEach(({ l, d }) => {
+    const b = document.createElement("button");
+    b.className = "btn btn-sm btn-light text-start border border-start-0 d-flex justify-content-between";
+    b.style.borderLeft = `5px solid ${colorOf(l.period)}`;
+    b.innerHTML = `<span><b class="serif">${l.name}</b> <span class="text-secondary">${l.period}</span></span><span class="text-secondary">${d < 1 ? Math.round(d * 1000) + " 公尺" : d.toFixed(1) + " 公里"}</span>`;
+    b.onclick = () => selectLandmark(l);
+    box.appendChild(b);
+  });
+  $("nearby-panel").classList.remove("d-none");
+}
+$("btn-random").onclick = () => { const rows = landmarks.filter(l => matches(l)); if (rows.length) selectLandmark(rows[Math.floor(Math.random() * rows.length)]); };
+$("btn-prev").onclick = () => stepLandmark(-1);
+$("btn-next").onclick = () => stepLandmark(1);
+$("btn-fav").onclick = () => {
+  if (!currentLandmark) return;
+  const n = currentLandmark.name;
+  favs.has(n) ? favs.delete(n) : favs.add(n);
+  try { localStorage.setItem("FAVS", JSON.stringify([...favs])); } catch (e) {}
+  updateFavBtn(); render();
+};
+$("only-fav").addEventListener("change", e => { filters.fav = e.target.checked; render(); });
 
 (async function boot() {
   updateBadge();
@@ -385,6 +459,8 @@ $("reset-filters").onclick = () => { filters.region = filters.period = "全部";
   [...new Set(landmarks.map(l => l.period))].sort((a, b) => periodRank(a) - periodRank(b))
     .forEach((p, i) => periodColors[p] = PALETTE[i % PALETTE.length]);
   $("total-count").textContent = landmarks.length;
+  renderLegend();
+  updateFavBtn();
   render();
 })();
 </script>
