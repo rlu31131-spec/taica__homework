@@ -27,6 +27,8 @@ body{font-family:"Noto Sans TC",system-ui,sans-serif;background:var(--bg);color:
 #map-container{height:clamp(260px,42vh,400px);border-radius:.4rem;border:1px solid var(--line)}
 #story-content{white-space:pre-line;line-height:2;font-size:.95rem;max-height:300px;overflow-y:auto}
 .dot{display:inline-block;width:.7rem;height:.7rem;border-radius:50%;margin-right:.25rem;vertical-align:-1px}
+.tl-bar{position:fixed;left:0;right:0;bottom:0;z-index:1030;background:#fff;border-top:3px solid var(--seal);padding:.5rem 0 calc(.5rem + env(safe-area-inset-bottom,0px))}
+main{padding-bottom:88px}
 .seal{display:inline-block;background:var(--seal);color:#fff;font-size:.7rem;padding:.05rem .4rem;border-radius:.2rem;margin-right:.4rem}
 @media(max-width:991px){#landmark-list{max-height:45vh}}
 </style>
@@ -57,18 +59,20 @@ body{font-family:"Noto Sans TC",system-ui,sans-serif;background:var(--bg);color:
           </div>
           <div id="action-buttons" class="d-none d-flex flex-wrap gap-2">
             <a id="btn-sv" href="#" target="_blank" rel="noopener" class="btn btn-sm btn-primary">Google 街景</a>
-            <a id="btn-route" href="#" target="_blank" rel="noopener" class="btn btn-sm btn-danger">規劃路線</a>
-            <a id="btn-osm" href="#" target="_blank" rel="noopener" class="btn btn-sm btn-outline-success">OSM</a>
-          </div>
-        </div>
-        <div id="map-container"></div>
-        <div id="legend" class="d-flex flex-wrap gap-2 mt-2 small text-secondary"></div>
-        <div id="route-mode" class="btn-group btn-group-sm mt-2" role="group">
+            <div class="d-flex flex-wrap align-items-center gap-1">
+              <a id="btn-route" href="#" target="_blank" rel="noopener" class="btn btn-sm btn-danger">規劃路線</a>
+              <div id="route-mode" class="btn-group btn-group-sm" role="group">
           <input type="radio" class="btn-check" name="tm" id="tm-driving" value="driving" checked><label class="btn btn-outline-secondary" for="tm-driving">開車</label>
           <input type="radio" class="btn-check" name="tm" id="tm-transit" value="transit"><label class="btn btn-outline-secondary" for="tm-transit">大眾運輸</label>
           <input type="radio" class="btn-check" name="tm" id="tm-walking" value="walking"><label class="btn btn-outline-secondary" for="tm-walking">步行</label>
           <input type="radio" class="btn-check" name="tm" id="tm-bicycling" value="bicycling"><label class="btn btn-outline-secondary" for="tm-bicycling">單車</label>
         </div>
+            </div>
+            <a id="btn-osm" href="#" target="_blank" rel="noopener" class="btn btn-sm btn-outline-success">OSM</a>
+          </div>
+        </div>
+        <div id="map-container"></div>
+        <div id="legend" class="d-flex flex-wrap gap-2 mt-2 small text-secondary"></div>
       </div>
       <div id="sv-panel" class="panel p-3 mb-3 d-none">
         <h3 class="serif h6 fw-bold mb-2"><span class="seal">景</span>街景實況</h3>
@@ -120,6 +124,17 @@ body{font-family:"Noto Sans TC",system-ui,sans-serif;background:var(--bg);color:
   </div>
 </main>
 
+<footer id="timeline" class="tl-bar">
+  <div class="container-xl d-flex align-items-center gap-3">
+    <button id="tl-play" class="btn btn-sm btn-danger text-nowrap">▶ 播放</button>
+    <div class="flex-grow-1" style="min-width:0">
+      <div class="d-flex justify-content-between gap-2 small"><b id="tl-year" class="serif text-nowrap"></b><span id="tl-info" class="text-secondary text-truncate"></span></div>
+      <input id="tl-range" type="range" class="form-range" min="0" max="0" value="0">
+    </div>
+    <button id="tl-all" class="btn btn-sm btn-outline-secondary text-nowrap">全部</button>
+  </div>
+</footer>
+
 <!-- 設定視窗 -->
 <div class="modal fade" id="settings-modal" tabindex="-1">
   <div class="modal-dialog modal-dialog-centered">
@@ -164,7 +179,8 @@ const PALETTE = ["#7a5c3e","#2e7d6b","#3a6ea5","#b5651d","#8a3fa0","#c4412b","#5
 
 let landmarks = [], currentLandmark = null, lMap = null, lMarker = null, typingTimer = null, markerLayer = null, lastFiltered = false;
 let cachedAgentMd = { url: "", content: "" };
-const filters = { region: "全部", period: "全部", text: "", fav: false };
+const filters = { region: "全部", period: "全部", text: "", fav: false, maxYear: Infinity };
+let ys = [], tlTimer = null;
 let favs = new Set();
 try { favs = new Set(JSON.parse(localStorage.getItem("FAVS") || "[]")); } catch (e) {}
 const $ = id => document.getElementById(id);
@@ -312,6 +328,7 @@ function selectLandmark(item) {
 }
 
 function matches(item, skip) {
+  if (item.yn > filters.maxYear) return false;
   if (filters.fav && !favs.has(item.name)) return false;
   const kw = filters.text.trim().toLowerCase();
   if (skip !== "region" && filters.region !== "全部" && regionOf(item) !== filters.region) return false;
@@ -389,14 +406,14 @@ $("clear-settings").onclick = () => {
   updateBadge();
 };
 $("search-input").addEventListener("input", e => { filters.text = e.target.value; render(); });
-$("reset-filters").onclick = () => { filters.region = filters.period = "全部"; filters.text = ""; filters.fav = false; $("only-fav").checked = false; $("search-input").value = ""; render(); };
+$("reset-filters").onclick = () => { filters.region = filters.period = "全部"; filters.text = ""; filters.fav = false; $("only-fav").checked = false; $("search-input").value = ""; stopPlay(); setTimeline(ys.length - 1); };
 
 function drawMarkers() {
   if (!markerLayer) return;
   markerLayer.clearLayers();
   const rows = landmarks.filter(l => matches(l));
-  rows.forEach(item => L.circleMarker([item.lat, item.lng], { radius: 7, color: "#fff", weight: 1.5, fillColor: colorOf(item.period), fillOpacity: .9 })
-    .bindTooltip(item.name).on("click", () => selectLandmark(item)).addTo(markerLayer));
+  rows.forEach(item => { const hot = filters.maxYear !== Infinity && item.yn === filters.maxYear; L.circleMarker([item.lat, item.lng], { radius: hot ? 12 : 7, color: hot ? "#c4412b" : "#fff", weight: hot ? 3 : 1.5, fillColor: colorOf(item.period), fillOpacity: .9 })
+    .bindTooltip(item.name).on("click", () => selectLandmark(item)).addTo(markerLayer); });
   const active = filters.region !== "全部" || filters.period !== "全部" || filters.text.trim() || filters.fav;
   if (active && rows.length) lMap.fitBounds(rows.map(r => [r.lat, r.lng]), { padding: [30, 30], maxZoom: 13 });
   else if (!active && lastFiltered) lMap.setView([23.6978, 120.9605], 7);
@@ -447,6 +464,60 @@ $("btn-fav").onclick = () => {
 };
 $("only-fav").addEventListener("change", e => { filters.fav = e.target.checked; render(); });
 
+function yearNum(item) {
+  const y = String(item.year), m = y.match(/\d+/);
+  if (m) { let n = +m[0]; if (/公元前/.test(y) || (item.period.includes("史前") && n >= 1000)) n = -n; return n; }
+  const f = { 史前: -3000, 荷西: 1630, 明鄭: 1670, 清: 1800, 日治: 1920, 戰後: 1960 };
+  const k = Object.keys(f).find(k => item.period.includes(k));
+  return k ? f[k] : 1900;
+}
+const fmtYear = n => n < 0 ? `公元前${-n}年` : `${n}年`;
+function setTimeline(i) {
+  const last = ys.length - 1, all = i >= last;
+  $("tl-range").value = i;
+  filters.maxYear = all ? Infinity : ys[i];
+  if (all) {
+    $("tl-year").textContent = "全部年代";
+    $("tl-info").textContent = `共 ${landmarks.length} 處`;
+  } else {
+    const cur = landmarks.filter(l => l.yn === ys[i]);
+    const cnt = landmarks.filter(l => l.yn <= ys[i]).length;
+    $("tl-year").textContent = fmtYear(ys[i]);
+    $("tl-info").textContent = `${cur[0].period} · 已出現 ${cnt} / ${landmarks.length} 處 · 最新：${cur[0].name}`;
+  }
+  render();
+}
+function stopPlay() {
+  clearInterval(tlTimer); tlTimer = null;
+  $("tl-play").textContent = "▶ 播放";
+}
+function togglePlay() {
+  if (tlTimer) { stopPlay(); return; }
+  if (!ys.length) return;
+  let i = +$("tl-range").value;
+  if (i >= ys.length - 1) i = 0;
+  lMap.setView([23.6978, 120.9605], 7);
+  $("tl-play").textContent = "⏸ 暫停";
+  const step = Math.max(1, Math.ceil(ys.length / 150));
+  setTimeline(i);
+  tlTimer = setInterval(() => {
+    i = Math.min(i + step, ys.length - 1);
+    setTimeline(i);
+    if (i >= ys.length - 1) stopPlay();
+  }, 90);
+}
+function initTimeline() {
+  landmarks.forEach(l => l.yn = yearNum(l));
+  ys = landmarks.map(l => l.yn).sort((a, b) => a - b);
+  $("tl-range").max = Math.max(0, ys.length - 1);
+  $("tl-range").value = ys.length - 1;
+  $("tl-range").addEventListener("input", e => { stopPlay(); setTimeline(+e.target.value); });
+  $("tl-play").onclick = togglePlay;
+  $("tl-all").onclick = () => { stopPlay(); setTimeline(ys.length - 1); };
+  $("tl-year").textContent = "全部年代";
+  $("tl-info").textContent = `共 ${landmarks.length} 處`;
+}
+
 (async function boot() {
   updateBadge();
   initLeafletMap();
@@ -459,6 +530,7 @@ $("only-fav").addEventListener("change", e => { filters.fav = e.target.checked; 
   [...new Set(landmarks.map(l => l.period))].sort((a, b) => periodRank(a) - periodRank(b))
     .forEach((p, i) => periodColors[p] = PALETTE[i % PALETTE.length]);
   $("total-count").textContent = landmarks.length;
+  initTimeline();
   renderLegend();
   updateFavBtn();
   render();
