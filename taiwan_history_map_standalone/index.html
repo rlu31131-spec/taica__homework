@@ -28,7 +28,7 @@ body{font-family:"Noto Sans TC",system-ui,sans-serif;background:var(--bg);color:
 #story-content{white-space:pre-line;line-height:2;font-size:.95rem;max-height:300px;overflow-y:auto}
 .dot{display:inline-block;width:.7rem;height:.7rem;border-radius:50%;margin-right:.25rem;vertical-align:-1px}
 .tl-bar{position:fixed;left:0;right:0;bottom:0;z-index:1030;background:#fff;border-top:3px solid var(--seal);padding:.5rem 0 calc(.5rem + env(safe-area-inset-bottom,0px))}
-main{padding-bottom:88px}
+body.tl-open main{padding-bottom:92px}
 .seal{display:inline-block;background:var(--seal);color:#fff;font-size:.7rem;padding:.05rem .4rem;border-radius:.2rem;margin-right:.4rem}
 @media(max-width:991px){#landmark-list{max-height:45vh}}
 </style>
@@ -42,6 +42,7 @@ main{padding-bottom:88px}
     </div>
     <div class="d-flex align-items-center gap-2">
       <span id="mode-badge" class="badge text-bg-warning d-none d-sm-inline">展示模式</span>
+      <button id="tl-toggle" class="btn btn-sm btn-outline-light">⏳ 歷史時間軸</button>
       <button class="btn btn-sm btn-danger" data-bs-toggle="modal" data-bs-target="#settings-modal">API 設定</button>
     </div>
   </div>
@@ -124,14 +125,15 @@ main{padding-bottom:88px}
   </div>
 </main>
 
-<footer id="timeline" class="tl-bar">
+<footer id="timeline" class="tl-bar d-none">
   <div class="container-xl d-flex align-items-center gap-3">
     <button id="tl-play" class="btn btn-sm btn-danger text-nowrap">▶ 播放</button>
     <div class="flex-grow-1" style="min-width:0">
       <div class="d-flex justify-content-between gap-2 small"><b id="tl-year" class="serif text-nowrap"></b><span id="tl-info" class="text-secondary text-truncate"></span></div>
       <input id="tl-range" type="range" class="form-range" min="0" max="0" value="0">
     </div>
-    <button id="tl-all" class="btn btn-sm btn-outline-secondary text-nowrap">全部</button>
+    <select id="tl-speed" class="form-select form-select-sm w-auto" title="播放速度"><option value="500">慢</option><option value="300" selected>中</option><option value="150">快</option></select>
+    <button id="tl-close" class="btn btn-sm btn-outline-secondary text-nowrap" title="關閉並顯示全部">✕</button>
   </div>
 </footer>
 
@@ -488,7 +490,7 @@ function setTimeline(i) {
   render();
 }
 function stopPlay() {
-  clearInterval(tlTimer); tlTimer = null;
+  clearTimeout(tlTimer); tlTimer = null;
   $("tl-play").textContent = "▶ 播放";
 }
 function togglePlay() {
@@ -498,13 +500,20 @@ function togglePlay() {
   if (i >= ys.length - 1) i = 0;
   lMap.setView([23.6978, 120.9605], 7);
   $("tl-play").textContent = "⏸ 暫停";
-  const step = Math.max(1, Math.ceil(ys.length / 150));
   setTimeline(i);
-  tlTimer = setInterval(() => {
-    i = Math.min(i + step, ys.length - 1);
+  const tick = () => {
+    i++;
     setTimeline(i);
-    if (i >= ys.length - 1) stopPlay();
-  }, 90);
+    if (i >= ys.length - 1) { stopPlay(); return; }
+    tlTimer = setTimeout(tick, +$("tl-speed").value);
+  };
+  tlTimer = setTimeout(tick, +$("tl-speed").value);
+}
+function openTimeline(show) {
+  $("timeline").classList.toggle("d-none", !show);
+  document.body.classList.toggle("tl-open", show);
+  $("tl-toggle").classList.toggle("active", show);
+  if (!show) { stopPlay(); setTimeline(ys.length - 1); }
 }
 function initTimeline() {
   landmarks.forEach(l => l.yn = yearNum(l));
@@ -513,7 +522,8 @@ function initTimeline() {
   $("tl-range").value = ys.length - 1;
   $("tl-range").addEventListener("input", e => { stopPlay(); setTimeline(+e.target.value); });
   $("tl-play").onclick = togglePlay;
-  $("tl-all").onclick = () => { stopPlay(); setTimeline(ys.length - 1); };
+  $("tl-close").onclick = () => openTimeline(false);
+  $("tl-toggle").onclick = () => openTimeline($("timeline").classList.contains("d-none"));
   $("tl-year").textContent = "全部年代";
   $("tl-info").textContent = `共 ${landmarks.length} 處`;
 }
